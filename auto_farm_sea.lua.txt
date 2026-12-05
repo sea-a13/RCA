@@ -1,0 +1,2226 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
+local VirtualUser = pcall(function() return game:GetService("VirtualUser") end) and game:GetService("VirtualUser") or nil
+local CoreGui = pcall(function() return game:GetService("CoreGui") end) and game:GetService("CoreGui") or nil
+
+local player = Players.LocalPlayer
+local IS_MOBILE = UserInputService.TouchEnabled
+
+local function getEnvTable()
+	local ok, env = pcall(function()
+		return typeof(getgenv) == "function" and getgenv() or nil
+	end)
+	if ok and type(env) == "table" then
+		return env
+	end
+	return _G
+end
+
+local ENV = getEnvTable()
+local INSTANCE_KEY = "SEA_AutoFarm_ActiveController_v18_UiUnfreeze"
+local VIS_FOLDER_NAME = "PlayerPathVisuals_SEA"
+local GUI_NAME = "PlayerPathControllerUI_SEA"
+
+local function cleanupWorldAndGui()
+	pcall(function()
+		if Workspace:FindFirstChild(VIS_FOLDER_NAME) then
+			Workspace[VIS_FOLDER_NAME]:Destroy()
+		end
+	end)
+	pcall(function()
+		if CoreGui and CoreGui:FindFirstChild(GUI_NAME) then
+			CoreGui[GUI_NAME]:Destroy()
+		end
+	end)
+	pcall(function()
+		local pGui = player and player:FindFirstChild("PlayerGui")
+		if pGui and pGui:FindFirstChild(GUI_NAME) then
+			pGui[GUI_NAME]:Destroy()
+		end
+	end)
+end
+
+if type(ENV[INSTANCE_KEY]) == "table" and type(ENV[INSTANCE_KEY].Shutdown) == "function" then
+	pcall(ENV[INSTANCE_KEY].Shutdown)
+end
+cleanupWorldAndGui()
+
+local function getUiParent()
+	local pGui = player:WaitForChild("PlayerGui", 10)
+	if pGui then
+		return pGui
+	end
+	if CoreGui then
+		local ok = pcall(function()
+			local f = Instance.new("Folder")
+			f.Name = "UI_Probe"
+			f.Parent = CoreGui
+			f:Destroy()
+		end)
+		if ok then
+			return CoreGui
+		end
+	end
+	return player:WaitForChild("PlayerGui")
+end
+
+local UI_PARENT = getUiParent()
+
+-- ==========================================
+-- พิกัดและตั้งค่าฟาร์ม
+-- ==========================================
+local POS = {
+	SPAWN_MARKET = Vector3.new(-2094.709, -65.363, 3234.674),
+	DOOR1        = Vector3.new(-2100.813, -65.351, 3218.568),
+	NEW_1        = Vector3.new(-2102.109, -65.351, 3206.225),
+	NEW_2        = Vector3.new(-2149.266, -65.351, 3198.427),
+	NEW_2B       = Vector3.new(-2150.084, -65.332, 3183.992),
+	NEW_3        = Vector3.new(-2149.180, -70.832, 3166.421),
+	NEW_4        = Vector3.new(-2153.409, -71.000, 3132.204),
+	NEW_5        = Vector3.new(-2187.760, -71.000, 3130.082),
+	NEW_6        = Vector3.new(-2232.544, -71.000, 3072.084),
+	NEW_7        = Vector3.new(-2332.074, -71.000, 3164.358),
+	NEW_8        = Vector3.new(-2393.700, -71.000, 3244.266),
+	BRIDGE_UP    = Vector3.new(-2401.695, -71.000, 3440.075),
+	ROAD2        = Vector3.new(-2403.789, -51.000, 3541.843),
+	HALF_ROAD2   = Vector3.new(-2398.341, -51.000, 3714.592),
+	HONOR_YARD   = Vector3.new(-2438.509, -50.636, 4083.580),
+	PRE_SCRAP    = Vector3.new(-2468.920, -50.636, 4385.159),
+	SCRAP        = Vector3.new(-2233.168, -51.000, 4504.878),
+}
+
+local STEP_RADIUS   = 9.5
+local MARKET_RADIUS = 4.5
+local FINAL_RADIUS  = 14.0
+local PLAYER_SPEED  = 26
+
+local TOOL_NAME = "crowbar"
+local MATERIALS_FOLDER_NAME = "Materials"
+local TARGET_ITEM_NAME = "ScrapMetal"
+local TARGET_SCRAP_AMOUNT = 200
+local POWDER_ITEM_NAME = "Powder"
+local TARGET_POWDER_SELL_AMOUNT = 150
+local COLLECT_CHECK_INTERVAL = 1.0
+local MARKET_OPEN_KEY = Enum.KeyCode.E
+
+local AUTO_FARM_GUI_NAME = "AutoFarmGui"
+local MARKET_GUI_NAME = "GlobalMarketGui"
+
+-- ==========================================
+-- ตั้งค่าระบบ Auto Eat + หน่วงเวลาหลังกินเสร็จ
+-- ==========================================
+local SURVIVAL_FOLDER_NAME = "Survival"
+local LOW_THRESHOLD = 40
+local TARGET_FULL_VALUE = 90
+local EAT_CLICK_INTERVAL = 1.25
+local AFTER_EAT_DELAY = 1.5
+local MISSING_FOOD_RETRY_DELAY = 3.5
+local lastMissingFoodNotice = 0
+
+local HungerFoods = {
+	{ Name = "เบอร์เกอร์" },
+	{ Name = "ขนมชุบ" },
+	{ Name = "ขนมถ้วย" },
+	{ Name = "ขนมวุ้น" },
+	{ Name = "ขนมเทียน" },
+	{ Name = "ขนมชั้น" },
+	{ Name = "ต้มยำกุ้ง" },
+}
+
+local ThirstDrinks = {
+	{ Name = "นมโปรตีนสตรอเบอร์รี" },
+	{ Name = "ชาเขียวเย็น" },
+	{ Name = "ชาเขียวเย็นผสมกาแฟ" },
+	{ Name = "โคลด์ไต้หวันครีม" },
+	{ Name = "สตรอเบอร์รีโซดา" },
+}
+
+local visFolder = Instance.new("Folder")
+visFolder.Name = VIS_FOLDER_NAME
+visFolder.Parent = Workspace
+
+local pathVisualFolder = Instance.new("Folder")
+pathVisualFolder.Name = "PathVisuals"
+pathVisualFolder.Parent = visFolder
+
+local markerFolder = Instance.new("Folder")
+markerFolder.Name = "Markers"
+markerFolder.Parent = visFolder
+
+local botFolder = Instance.new("Folder")
+botFolder.Name = "SimulatedBots"
+botFolder.Parent = visFolder
+
+local scriptActive = true
+local isRunning = false
+local autoFarmEnabled = false
+local autoEatEnabled = true
+local antiAfkEnabled = false
+local isEating = false
+local isFarmingScrap = false
+local uiDestroyed = false
+local runId = 0
+local botRunId = 0
+local botActive = false
+
+local idleConn = nil
+local connectionsList = {}
+
+local statusLabel
+local floatStatusLabel
+local floatStatsLabel
+local floatToggleBtn
+local autoEatBtn
+local antiAfkBtn
+local simBotBtn
+local autoFarmBtn
+
+local lastStatusText = ""
+local lastStatsText = ""
+
+local function trackConn(conn)
+	if conn then
+		table.insert(connectionsList, conn)
+	end
+	return conn
+end
+
+local function bindButtonPress(btn, callback)
+	if not btn then return end
+	local lastFire = 0
+	local function trigger()
+		local now = os.clock()
+		if now - lastFire < 0.16 then return end
+		lastFire = now
+		task.spawn(callback)
+	end
+	trackConn(btn.Activated:Connect(trigger))
+	trackConn(btn.MouseButton1Click:Connect(trigger))
+end
+
+local function isAlive()
+	return scriptActive and not uiDestroyed and ENV[INSTANCE_KEY] ~= nil and ENV[INSTANCE_KEY].Active == true
+end
+
+local function setStatusText(txt)
+	if not isAlive() or txt == lastStatusText then return end
+	lastStatusText = txt
+	if statusLabel and statusLabel.Parent then
+		statusLabel.Text = txt
+	end
+	if floatStatusLabel and floatStatusLabel.Parent then
+		floatStatusLabel.Text = txt
+	end
+end
+
+local function syncFarmButtons()
+	if not isAlive() then return end
+	if autoFarmBtn and autoFarmBtn.Parent then
+		autoFarmBtn.Text = autoFarmEnabled and "ออโต้ฟาร์ม: เปิดอยู่" or "ออโต้ฟาร์ม: ปิด"
+		autoFarmBtn.BackgroundColor3 = autoFarmEnabled and Color3.fromRGB(235, 59, 90) or Color3.fromRGB(0, 168, 120)
+	end
+	if floatToggleBtn and floatToggleBtn.Parent then
+		floatToggleBtn.Text = autoFarmEnabled and "หยุด" or "เริ่ม"
+		floatToggleBtn.BackgroundColor3 = autoFarmEnabled and Color3.fromRGB(235, 59, 90) or Color3.fromRGB(0, 168, 120)
+	end
+end
+
+local function getCharacterParts()
+	if not isAlive() then return nil, nil, nil end
+	local char = player.Character
+	if not char or not char.Parent then return nil, nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root or hum.Health <= 0 then
+		return nil, nil, nil
+	end
+	return char, hum, root
+end
+
+local function applyPlayerSpeed()
+	if not isAlive() then return end
+	local _, hum = getCharacterParts()
+	if hum and hum.WalkSpeed ~= PLAYER_SPEED then
+		pcall(function()
+			hum.WalkSpeed = PLAYER_SPEED
+		end)
+	end
+end
+
+trackConn(player.CharacterAdded:Connect(function(char)
+	if not isAlive() then return end
+	local hum = char:WaitForChild("Humanoid", 10)
+	if hum and isAlive() then
+		pcall(function()
+			hum.WalkSpeed = PLAYER_SPEED
+		end)
+	end
+end))
+
+applyPlayerSpeed()
+
+local function flatDist(a, b)
+	return (Vector3.new(a.X, 0, a.Z) - Vector3.new(b.X, 0, b.Z)).Magnitude
+end
+
+local function makeMarker(name, pos, color, radius)
+	local p = Instance.new("Part")
+	p.Name = name .. "_Marker"
+	p.Shape = Enum.PartType.Ball
+	p.Material = Enum.Material.Neon
+	p.Color = color
+	p.Transparency = 0.5
+	p.Anchored = true
+	p.CanCollide = false
+	p.Size = Vector3.new(1.1, 1.1, 1.1)
+	p.CFrame = CFrame.new(pos + Vector3.new(0, 1.0, 0))
+	p.Parent = markerFolder
+
+	local ring = Instance.new("Part")
+	ring.Name = name .. "_Ring"
+	ring.Shape = Enum.PartType.Cylinder
+	ring.Material = Enum.Material.Neon
+	ring.Color = color
+	ring.Transparency = 0.72
+	ring.Anchored = true
+	ring.CanCollide = false
+	ring.Size = Vector3.new(0.18, radius * 2, radius * 2)
+	ring.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.rad(90))
+	ring.Parent = markerFolder
+end
+
+local function rebuildMarkers()
+	markerFolder:ClearAllChildren()
+	makeMarker("Market",    POS.SPAWN_MARKET, Color3.fromRGB(46, 213, 115),  MARKET_RADIUS)
+	makeMarker("Door1",     POS.DOOR1,        Color3.fromRGB(0, 184, 255),   STEP_RADIUS)
+	makeMarker("New1",      POS.NEW_1,        Color3.fromRGB(0, 220, 255),   STEP_RADIUS)
+	makeMarker("New2",      POS.NEW_2,        Color3.fromRGB(129, 236, 236), STEP_RADIUS)
+	makeMarker("New2b",     POS.NEW_2B,       Color3.fromRGB(129, 236, 236), STEP_RADIUS)
+	makeMarker("New3",      POS.NEW_3,        Color3.fromRGB(116, 185, 255), STEP_RADIUS)
+	makeMarker("New4",      POS.NEW_4,        Color3.fromRGB(162, 155, 254), STEP_RADIUS)
+	makeMarker("New5",      POS.NEW_5,        Color3.fromRGB(255, 234, 167), STEP_RADIUS)
+	makeMarker("New6",      POS.NEW_6,        Color3.fromRGB(85, 239, 196),  STEP_RADIUS)
+	makeMarker("New7",      POS.NEW_7,        Color3.fromRGB(255, 234, 167), STEP_RADIUS)
+	makeMarker("New8",      POS.NEW_8,        Color3.fromRGB(129, 236, 236), STEP_RADIUS)
+	makeMarker("BridgeUp",  POS.BRIDGE_UP,    Color3.fromRGB(85, 239, 196),  STEP_RADIUS)
+	makeMarker("Road2",     POS.ROAD2,        Color3.fromRGB(255, 234, 167), STEP_RADIUS)
+	makeMarker("HalfRoad2", POS.HALF_ROAD2,   Color3.fromRGB(129, 236, 236), STEP_RADIUS)
+	makeMarker("HonorYard", POS.HONOR_YARD,   Color3.fromRGB(253, 121, 168), STEP_RADIUS)
+	makeMarker("PreScrap",  POS.PRE_SCRAP,    Color3.fromRGB(255, 195, 18),  STEP_RADIUS)
+	makeMarker("Scrap",     POS.SCRAP,        Color3.fromRGB(255, 165, 2),   FINAL_RADIUS)
+end
+
+rebuildMarkers()
+
+local function clearLines()
+	pathVisualFolder:ClearAllChildren()
+end
+
+local function addSegment(pA, pB, color, thickness, transparency)
+	local a = pA + Vector3.new(0, 0.85, 0)
+	local b = pB + Vector3.new(0, 0.85, 0)
+	local dist = (b - a).Magnitude
+	if dist < 0.25 then return end
+
+	local line = Instance.new("Part")
+	line.Material = Enum.Material.Neon
+	line.Color = color
+	line.Transparency = transparency or 0.45
+	line.Anchored = true
+	line.CanCollide = false
+	line.Size = Vector3.new(thickness or 0.22, thickness or 0.22, dist)
+	line.CFrame = CFrame.lookAt(a, b) * CFrame.new(0, 0, -dist / 2)
+	line.Parent = pathVisualFolder
+end
+
+local function drawSequenceGuide(startPos, steps, color)
+	if not isAlive() then return end
+	clearLines()
+	local prev = startPos
+	for _, s in ipairs(steps) do
+		addSegment(prev, s.pos, color, 0.22, 0.45)
+		prev = s.pos
+	end
+end
+
+local function getRayParams(char)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = { visFolder }
+	if char then
+		table.insert(ignore, char)
+	end
+	params.FilterDescendantsInstances = ignore
+	return params
+end
+
+local function measureClearance(fromPos, dir, maxDist, char)
+	local flat = Vector3.new(dir.X, 0, dir.Z)
+	if flat.Magnitude < 0.001 then
+		return 0
+	end
+	flat = flat.Unit
+	local right = Vector3.new(-flat.Z, 0, flat.X)
+	local params = getRayParams(char)
+
+	local minHitDist = maxDist
+	local lateralOffsets = { 0, -0.65, 0.65 }
+	local heights = { 0.85, 2.2 }
+
+	for _, h in ipairs(heights) do
+		for _, off in ipairs(lateralOffsets) do
+			local origin = fromPos + Vector3.new(0, h, 0) + right * off
+			local hit = Workspace:Raycast(origin, flat * maxDist, params)
+			if hit and hit.Distance < minHitDist then
+				minHitDist = hit.Distance
+			end
+		end
+	end
+
+	return minHitDist
+end
+
+local function isPointClear(pos, char)
+	local params = getRayParams(char)
+	local dirs = {
+		Vector3.new(1, 0, 0),
+		Vector3.new(-1, 0, 0),
+		Vector3.new(0, 0, 1),
+		Vector3.new(0, 0, -1),
+	}
+	for _, d in ipairs(dirs) do
+		local hit = Workspace:Raycast(pos + Vector3.new(0, 1.4, 0), d * 2.2, params)
+		if hit then
+			return false
+		end
+	end
+	return true
+end
+
+local function canDirectWalk(fromPos, toPos, char)
+	local diff = toPos - fromPos
+	local flat = Vector3.new(diff.X, 0, diff.Z)
+	local dist = flat.Magnitude
+	if dist < 0.5 then return true end
+	if math.abs(diff.Y) > 6.5 then return false end
+
+	local checkDist = math.min(dist, 14)
+	local clearance = measureClearance(fromPos, flat.Unit, checkDist, char)
+	return clearance >= math.min(dist - 0.35, 4.0)
+end
+
+local function chooseForwardAvoidTarget(rootPos, targetPos, char, preferredSide)
+	local toGoal = Vector3.new(targetPos.X - rootPos.X, 0, targetPos.Z - rootPos.Z)
+	if toGoal.Magnitude < 0.1 then
+		return targetPos, preferredSide or 1
+	end
+
+	local goalDir = toGoal.Unit
+	local candidateAngles = { 22, -22, 40, -40, 55, -55 }
+	local bestPos = nil
+	local bestScore = -math.huge
+	local chosenSide = preferredSide or 1
+
+	for _, deg in ipairs(candidateAngles) do
+		local dir = (CFrame.Angles(0, math.rad(deg), 0) * goalDir).Unit
+		local probeDist = 11
+		local clearDist = measureClearance(rootPos, dir, probeDist, char)
+		if clearDist >= 3.2 then
+			local stepLen = math.max(4.0, math.min(clearDist - 1.5, 7.5))
+			local candPos = rootPos + dir * stepLen
+			if isPointClear(candPos, char) then
+				local align = dir:Dot(goalDir)
+				local sideSign = (deg >= 0) and 1 or -1
+				local sideBonus = (preferredSide and sideSign == preferredSide) and 1.6 or 0
+				local score = clearDist * 2.8 + align * 4.5 + sideBonus
+				if score > bestScore then
+					bestScore = score
+					chosenSide = sideSign
+					bestPos = candPos
+				end
+			end
+		end
+	end
+
+	if bestPos then
+		return bestPos, chosenSide
+	end
+
+	return targetPos, chosenSide
+end
+
+local function readNumericValue(inst)
+	if not inst then return nil end
+	if inst:IsA("ValueBase") then
+		local val = inst.Value
+		if typeof(val) == "number" then
+			return val
+		elseif typeof(val) == "string" then
+			return tonumber(val)
+		end
+	end
+	for _, attrName in ipairs({ "Value", "Amount", "Count", "ScrapMetal", "Powder", "Hunger", "Thrist" }) do
+		local attr = inst:GetAttribute(attrName)
+		if typeof(attr) == "number" then
+			return attr
+		elseif typeof(attr) == "string" then
+			local num = tonumber(attr)
+			if num then return num end
+		end
+	end
+	return nil
+end
+
+local function getMaterialValue(itemName)
+	local mat = player:FindFirstChild(MATERIALS_FOLDER_NAME)
+	if mat then
+		local item = mat:FindFirstChild(itemName)
+		if item then
+			local v = readNumericValue(item)
+			if v ~= nil then return v end
+		end
+	end
+	return 0
+end
+
+local function getScrapMetalValue()
+	return getMaterialValue(TARGET_ITEM_NAME)
+end
+
+local function getPowderValue()
+	return getMaterialValue(POWDER_ITEM_NAME)
+end
+
+local function getSurvivalStats()
+	local surv = player:FindFirstChild(SURVIVAL_FOLDER_NAME)
+	local hunger = 100
+	local thrist = 100
+
+	if surv then
+		local hObj = surv:FindFirstChild("Hunger") or surv:FindFirstChild("hunger")
+		if hObj then
+			local hv = readNumericValue(hObj)
+			if hv ~= nil then hunger = hv end
+		end
+
+		local tObj = surv:FindFirstChild("Thrist") or surv:FindFirstChild("thrist") or surv:FindFirstChild("Thirst") or surv:FindFirstChild("thirst")
+		if tObj then
+			local tv = readNumericValue(tObj)
+			if tv ~= nil then thrist = tv end
+		end
+	end
+
+	return hunger, thrist
+end
+
+local function getScreenCenter()
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	return math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+end
+
+local function singleClickAtScreenPos(x, y)
+	if not isAlive() or not VirtualInputManager then return false end
+	local sx, sy = math.floor(x), math.floor(y)
+	local ok = pcall(function()
+		if IS_MOBILE and VirtualInputManager.SendTouchEvent then
+			VirtualInputManager:SendTouchEvent(1, 0, sx, sy)
+			task.wait(0.03)
+			VirtualInputManager:SendTouchEvent(1, 2, sx, sy)
+		elseif VirtualInputManager.SendMouseButtonEvent then
+			VirtualInputManager:SendMouseButtonEvent(sx, sy, 0, true, game, 1)
+			task.wait(0.03)
+			VirtualInputManager:SendMouseButtonEvent(sx, sy, 0, false, game, 1)
+		end
+	end)
+	return ok
+end
+
+local function singleClickCenter()
+	if not isAlive() then return false end
+	local char = player.Character
+	local equipped = char and char:FindFirstChildOfClass("Tool")
+	if equipped then
+		pcall(function()
+			equipped:Activate()
+		end)
+	end
+	local cx, cy = getScreenCenter()
+	return singleClickAtScreenPos(cx, cy)
+end
+
+local function pressKey(keyCode)
+	if not isAlive() or not VirtualInputManager or not VirtualInputManager.SendKeyEvent then return end
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+		task.wait(0.05)
+		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+	end)
+end
+
+local function findGlobalMarketGui()
+	local pGui = player:FindFirstChild("PlayerGui")
+	if pGui then
+		if pGui:FindFirstChild(MARKET_GUI_NAME) then
+			return pGui[MARKET_GUI_NAME]
+		end
+		for _, desc in ipairs(pGui:GetDescendants()) do
+			if desc.Name == MARKET_GUI_NAME then
+				return desc
+			end
+		end
+	end
+	return nil
+end
+
+local function triggerNearestMarketPrompt()
+	local _, _, root = getCharacterParts()
+	if not root then return false end
+
+	local bestPrompt = nil
+	local bestDist = 18
+
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") and desc.Enabled then
+			local parentPart = desc.Parent
+			local pos = nil
+			if parentPart and parentPart:IsA("BasePart") then
+				pos = parentPart.Position
+			elseif parentPart and parentPart:IsA("Attachment") then
+				pos = parentPart.WorldPosition
+			elseif parentPart and parentPart:IsA("Model") and parentPart.PrimaryPart then
+				pos = parentPart.PrimaryPart.Position
+			end
+			if pos then
+				local d = (pos - root.Position).Magnitude
+				if d <= bestDist then
+					bestDist = d
+					bestPrompt = desc
+				end
+			end
+		end
+	end
+
+	if bestPrompt then
+		if typeof(fireproximityprompt) == "function" then
+			pcall(function()
+				fireproximityprompt(bestPrompt)
+			end)
+			return true
+		else
+			pcall(function()
+				bestPrompt:InputHoldBegin()
+				task.wait((bestPrompt.HoldDuration or 0) + 0.1)
+				bestPrompt:InputHoldEnd()
+			end)
+			return true
+		end
+	end
+	return false
+end
+
+local function resolveClickable(obj)
+	if not obj then return nil end
+	if obj:IsA("GuiButton") then
+		return obj
+	end
+	local cur = obj
+	for _ = 1, 5 do
+		if not cur then break end
+		if cur:IsA("GuiButton") then
+			return cur
+		end
+		cur = cur.Parent
+	end
+	for _, desc in ipairs(obj:GetDescendants()) do
+		if desc:IsA("GuiButton") then
+			return desc
+		end
+	end
+	return obj
+end
+
+local function activateGuiTarget(targetObj)
+	if not isAlive() then return false end
+	local clickable = resolveClickable(targetObj)
+	if not clickable then return false end
+
+	if clickable:IsA("GuiButton") and typeof(firesignal) == "function" then
+		pcall(function()
+			for _, sig in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap" }) do
+				if clickable[sig] then
+					firesignal(clickable[sig])
+				end
+			end
+		end)
+	end
+
+	if clickable:IsA("GuiObject") and clickable.AbsoluteSize.X > 0 and clickable.AbsoluteSize.Y > 0 then
+		local pos = clickable.AbsolutePosition
+		local size = clickable.AbsoluteSize
+		singleClickAtScreenPos(pos.X + size.X * 0.5, pos.Y + size.Y * 0.5)
+	end
+
+	return true
+end
+
+local function equipCrowbar()
+	if not isAlive() or isEating then return false end
+	local char, hum = getCharacterParts()
+	if not char or not hum then return false end
+
+	local targetLower = string.lower(TOOL_NAME)
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") and string.find(string.lower(item.Name), targetLower, 1, true) then
+			return true
+		end
+	end
+
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") and string.find(string.lower(item.Name), targetLower, 1, true) then
+				pcall(function()
+					hum:EquipTool(item)
+				end)
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function findAutoFarmGui()
+	local pGui = player:FindFirstChild("PlayerGui")
+	if pGui then
+		if pGui:FindFirstChild(AUTO_FARM_GUI_NAME) then
+			return pGui[AUTO_FARM_GUI_NAME]
+		end
+		for _, desc in ipairs(pGui:GetDescendants()) do
+			if string.lower(desc.Name) == string.lower(AUTO_FARM_GUI_NAME) then
+				return desc
+			end
+		end
+	end
+	return nil
+end
+
+local function triggerAutoFarmAction()
+	if not isAlive() or isEating then return end
+	equipCrowbar()
+	local farmGui = findAutoFarmGui()
+	if farmGui and typeof(firesignal) == "function" then
+		for _, obj in ipairs(farmGui:GetDescendants()) do
+			if obj:IsA("GuiButton") and obj.Active then
+				pcall(function()
+					for _, sig in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap" }) do
+						if obj[sig] then
+							firesignal(obj[sig])
+						end
+					end
+				end)
+			end
+		end
+	end
+	singleClickCenter()
+end
+
+local function sellMarketItemByName(panel, itemName)
+	if not isAlive() or not panel then return false end
+	local listFrame = panel:FindFirstChild("List")
+	local targetItem = listFrame and listFrame:FindFirstChild(itemName)
+	if not targetItem then return false end
+
+	activateGuiTarget(targetItem)
+	task.wait(0.35)
+	if not isAlive() then return false end
+
+	local actionBar = panel:FindFirstChild("ActionBar")
+	local detailBar = actionBar and actionBar:FindFirstChild("DetailBar")
+	local sellAllBtn = detailBar and detailBar:FindFirstChild("SellAllItem")
+	if sellAllBtn then
+		activateGuiTarget(sellAllBtn)
+		task.wait(0.35)
+	end
+
+	local confirmBar = actionBar and actionBar:FindFirstChild("ConfirmBar")
+	local confirmBtn = confirmBar and confirmBar:FindFirstChild("Confirm")
+	if confirmBtn then
+		activateGuiTarget(confirmBtn)
+		task.wait(0.35)
+	end
+
+	return true
+end
+
+local function autoSellAtMarket()
+	if not isAlive() then return end
+
+	local openedPrompt = triggerNearestMarketPrompt()
+	if not openedPrompt then
+		pressKey(MARKET_OPEN_KEY)
+	end
+	task.wait(0.8)
+	if not isAlive() then return end
+
+	local marketGui = findGlobalMarketGui()
+	if not marketGui then
+		pressKey(MARKET_OPEN_KEY)
+		task.wait(0.6)
+		marketGui = findGlobalMarketGui()
+	end
+	if not marketGui then
+		singleClickCenter()
+		return
+	end
+
+	local panel = marketGui:FindFirstChild("Panel")
+	if not panel then return end
+
+	if getScrapMetalValue() > 0 then
+		sellMarketItemByName(panel, TARGET_ITEM_NAME)
+	end
+
+	if getPowderValue() >= TARGET_POWDER_SELL_AMOUNT then
+		setStatusText(string.format(
+			"สถานะ: Powder %d/%d -> กำลังขาย Powder",
+			math.floor(getPowderValue()),
+			TARGET_POWDER_SELL_AMOUNT
+		))
+		sellMarketItemByName(panel, POWDER_ITEM_NAME)
+	end
+end
+
+local function findSlotGuiForItem(itemName)
+	local pGui = player:FindFirstChild("PlayerGui")
+	if not pGui then return nil end
+
+	local targetLower = string.lower(itemName)
+	local ownGui = pGui:FindFirstChild(GUI_NAME)
+
+	for _, desc in ipairs(pGui:GetDescendants()) do
+		if not ownGui or not desc:IsDescendantOf(ownGui) then
+			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Text ~= "" then
+				if string.find(string.lower(desc.Text), targetLower, 1, true) then
+					local btn = resolveClickable(desc)
+					if btn and btn:IsA("GuiObject") and btn.Visible then
+						return btn
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function findToolByName(container, itemName)
+	if not container then return nil end
+	local targetLower = string.lower(itemName)
+	for _, item in ipairs(container:GetChildren()) do
+		if item:IsA("Tool") and string.find(string.lower(item.Name), targetLower, 1, true) then
+			return item
+		end
+	end
+	return nil
+end
+
+local function equipConsumableFromList(itemList)
+	if not isAlive() then return false end
+	local char, hum = getCharacterParts()
+	if not char or not hum then return false end
+
+	local backpack = player:FindFirstChildOfClass("Backpack")
+
+	for _, entry in ipairs(itemList) do
+		if not isAlive() then return false end
+		local itemName = entry.Name
+
+		if findToolByName(char, itemName) then
+			return true
+		end
+
+		local bpTool = findToolByName(backpack, itemName)
+		if bpTool then
+			local slotBtn = findSlotGuiForItem(itemName)
+			if slotBtn then
+				activateGuiTarget(slotBtn)
+				task.wait(0.08)
+				if not isAlive() then return false end
+			end
+			pcall(function()
+				hum:EquipTool(bpTool)
+			end)
+			task.wait(0.18)
+			if findToolByName(char, itemName) then
+				return true
+			end
+		end
+
+		local slotBtn = findSlotGuiForItem(itemName)
+		if slotBtn then
+			activateGuiTarget(slotBtn)
+			task.wait(0.22)
+			if char:FindFirstChildOfClass("Tool") then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function equipConsumableForStat(hunger, thrist)
+	local wantThirst = thrist <= LOW_THRESHOLD
+	local wantHunger = hunger <= LOW_THRESHOLD
+
+	local searchOrder = {}
+	if wantThirst and not wantHunger then
+		table.insert(searchOrder, { list = ThirstDrinks, mode = "น้ำ" })
+		table.insert(searchOrder, { list = HungerFoods, mode = "อาหาร" })
+	elseif wantHunger and not wantThirst then
+		table.insert(searchOrder, { list = HungerFoods, mode = "อาหาร" })
+		table.insert(searchOrder, { list = ThirstDrinks, mode = "น้ำ" })
+	elseif wantThirst and wantHunger then
+		if thrist <= hunger then
+			table.insert(searchOrder, { list = ThirstDrinks, mode = "น้ำ" })
+			table.insert(searchOrder, { list = HungerFoods, mode = "อาหาร" })
+		else
+			table.insert(searchOrder, { list = HungerFoods, mode = "อาหาร" })
+			table.insert(searchOrder, { list = ThirstDrinks, mode = "น้ำ" })
+		end
+	else
+		if thrist <= TARGET_FULL_VALUE then
+			table.insert(searchOrder, { list = ThirstDrinks, mode = "น้ำ" })
+		end
+		if hunger <= TARGET_FULL_VALUE then
+			table.insert(searchOrder, { list = HungerFoods, mode = "อาหาร" })
+		end
+	end
+
+	for _, group in ipairs(searchOrder) do
+		if not isAlive() then return false, nil end
+		if equipConsumableFromList(group.list) then
+			return true, group.mode
+		end
+	end
+
+	return false, nil
+end
+
+local function clickFoodAction()
+	if not isAlive() then return false end
+	local triggered = false
+	local char = player.Character
+	local equipped = char and char:FindFirstChildOfClass("Tool")
+
+	if equipped then
+		pcall(function()
+			equipped:Activate()
+		end)
+		triggered = true
+	end
+
+	pcall(function()
+		local cx, cy = getScreenCenter()
+		singleClickAtScreenPos(cx, cy)
+	end)
+
+	return triggered
+end
+
+local function needsFood()
+	if not isAlive() or not autoEatEnabled or isFarmingScrap then
+		return false
+	end
+	if os.clock() - lastMissingFoodNotice < MISSING_FOOD_RETRY_DELAY then
+		return false
+	end
+	local hunger, thrist = getSurvivalStats()
+	return hunger <= LOW_THRESHOLD or thrist <= LOW_THRESHOLD
+end
+
+local function stopMovementOnly()
+	local _, hum, root = getCharacterParts()
+	if hum and root then
+		pcall(function()
+			hum:MoveTo(root.Position)
+		end)
+	end
+end
+
+-- ==========================================
+-- UI รองรับมือถือ + PC
+-- ==========================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 999
+screenGui.Parent = UI_PARENT
+
+local function getResponsiveLayout()
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	local mobileLike = IS_MOBILE or vp.X <= 920 or vp.Y <= 520
+
+	if mobileLike then
+		local sW = math.clamp(math.floor(vp.X * 0.44), 270, 330)
+		local sH = math.clamp(math.floor(vp.Y * 0.72), 275, 340)
+
+		local mW = math.clamp(math.floor(vp.X * 0.64), 340, 480)
+		local mH = math.clamp(math.floor(vp.Y * 0.80), 300, 420)
+
+		return {
+			smallSize  = UDim2.new(0, sW, 0, sH),
+			mediumSize = UDim2.new(0, mW, 0, mH),
+			largeSize  = UDim2.new(0.92, 0, 0.88, 0),
+			smallPos   = UDim2.new(0.5, -math.floor(sW / 2), 0.12, 0),
+			mediumPos  = UDim2.new(0.5, -math.floor(mW / 2), 0.5, -math.floor(mH / 2)),
+			largePos   = UDim2.new(0.04, 0, 0.06, 0),
+			floatSize  = UDim2.new(0, math.min(295, vp.X - 24), 0, 92),
+			floatPos   = UDim2.new(0.5, -math.floor(math.min(295, vp.X - 24) / 2), 0.04, 0),
+		end
+	else
+		return {
+			smallSize  = UDim2.new(0, 340, 0, 380),
+			mediumSize = UDim2.new(0, 520, 0, 480),
+			largeSize  = UDim2.new(0.9, 0, 0.86, 0),
+			smallPos   = UDim2.new(0.5, -170, 0.18, 0),
+			mediumPos  = UDim2.new(0.5, -260, 0.5, -240),
+			largePos   = UDim2.new(0.05, 0, 0.07, 0),
+			floatSize  = UDim2.new(0, 310, 0, 96),
+			floatPos   = UDim2.new(0.5, -155, 0.08, 0),
+		end
+	end
+end
+
+local layoutCfg = getResponsiveLayout()
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = layoutCfg.smallSize
+mainFrame.Position = layoutCfg.smallPos
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 29)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 14)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(70, 82, 105)
+mainStroke.Thickness = 1.5
+mainStroke.Parent = mainFrame
+
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, 0, 0, 42)
+titleBar.BackgroundColor3 = Color3.fromRGB(28, 31, 41)
+titleBar.BorderSizePixel = 0
+titleBar.Parent = mainFrame
+
+local titleCorner = Instance.new("UICorner")
+titleCorner.CornerRadius = UDim.new(0, 14)
+titleCorner.Parent = titleBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -168, 1, 0)
+titleLabel.Position = UDim2.new(0, 12, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.TextColor3 = Color3.fromRGB(240, 244, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+titleLabel.Text = "Auto Farm"
+titleLabel.Parent = titleBar
+
+local function makeTopButton(text, width, rightOffset, bgColor)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, width, 0, 28)
+	b.Position = UDim2.new(1, -rightOffset, 0.5, -14)
+	b.BackgroundColor3 = bgColor
+	b.TextColor3 = Color3.fromRGB(255, 255, 255)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.AutoButtonColor = true
+	b.Text = text
+	b.Parent = titleBar
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 7)
+	c.Parent = b
+	return b
+end
+
+local closeBtn  = makeTopButton("X", 28, 34, Color3.fromRGB(160, 45, 58))
+local floatBtn  = makeTopButton("ลอย", 36, 68, Color3.fromRGB(55, 125, 255))
+local largeBtn  = makeTopButton("L", 26, 100, Color3.fromRGB(48, 54, 70))
+local mediumBtn = makeTopButton("M", 26, 130, Color3.fromRGB(48, 54, 70))
+local smallBtn  = makeTopButton("S", 26, 160, Color3.fromRGB(88, 101, 242))
+
+local contentContainer = Instance.new("Frame")
+contentContainer.Size = UDim2.new(1, 0, 1, -42)
+contentContainer.Position = UDim2.new(0, 0, 0, 42)
+contentContainer.BackgroundTransparency = 1
+contentContainer.Parent = mainFrame
+
+statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -24, 0, 24)
+statusLabel.Position = UDim2.new(0, 12, 0, 4)
+statusLabel.BackgroundTransparency = 1
+statusLabel.TextWrapped = true
+statusLabel.TextColor3 = Color3.fromRGB(165, 180, 205)
+statusLabel.Font = Enum.Font.GothamMedium
+statusLabel.TextSize = 11
+statusLabel.Text = "สถานะ: พร้อมใช้งาน"
+statusLabel.Parent = contentContainer
+
+local valueBox = Instance.new("Frame")
+valueBox.Size = UDim2.new(1, -24, 0, 26)
+valueBox.Position = UDim2.new(0, 12, 0, 30)
+valueBox.BackgroundColor3 = Color3.fromRGB(28, 32, 43)
+valueBox.BorderSizePixel = 0
+valueBox.Parent = contentContainer
+
+local valueCorner = Instance.new("UICorner")
+valueCorner.CornerRadius = UDim.new(0, 8)
+valueCorner.Parent = valueBox
+
+local statsDisplayLabel = Instance.new("TextLabel")
+statsDisplayLabel.Size = UDim2.new(1, -12, 1, 0)
+statsDisplayLabel.Position = UDim2.new(0, 6, 0, 0)
+statsDisplayLabel.BackgroundTransparency = 1
+statsDisplayLabel.TextColor3 = Color3.fromRGB(120, 225, 170)
+statsDisplayLabel.Font = Enum.Font.GothamBold
+statsDisplayLabel.TextSize = 11
+statsDisplayLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statsDisplayLabel.Text = "Scrap: 0/200 | Powder: 0/150 | หิว: 100 | น้ำ: 100"
+statsDisplayLabel.Parent = valueBox
+
+local function syncStatsLabel()
+	if not isAlive() then return end
+	local scrapVal = getScrapMetalValue()
+	local powderVal = getPowderValue()
+	local hungerVal, thristVal = getSurvivalStats()
+	local formatted = string.format(
+		"Scrap: %d/%d | Powder: %d/%d | หิว: %d | น้ำ: %d",
+		math.floor(scrapVal),
+		TARGET_SCRAP_AMOUNT,
+		math.floor(powderVal),
+		TARGET_POWDER_SELL_AMOUNT,
+		math.floor(hungerVal),
+		math.floor(thristVal)
+	)
+	if formatted == lastStatsText then return end
+	lastStatsText = formatted
+	if statsDisplayLabel and statsDisplayLabel.Parent then
+		statsDisplayLabel.Text = formatted
+	end
+	if floatStatsLabel and floatStatsLabel.Parent then
+		floatStatsLabel.Text = formatted
+	end
+end
+
+syncStatsLabel()
+
+task.spawn(function()
+	while isAlive() do
+		pcall(syncStatsLabel)
+		task.wait(0.45)
+	end
+end)
+
+local function runAutoEatUntilFull(statusPrefix)
+	if not isAlive() or not autoEatEnabled or isFarmingScrap or not needsFood() then
+		return false
+	end
+
+	while isEating and isAlive() do
+		task.wait(0.1)
+	end
+
+	if not isAlive() or not autoEatEnabled or isFarmingScrap or not needsFood() then
+		return false
+	end
+
+	isEating = true
+	stopMovementOnly()
+
+	local foundAny = false
+
+	local ok = pcall(function()
+		while isAlive() and autoEatEnabled and not isFarmingScrap do
+			stopMovementOnly()
+			syncStatsLabel()
+
+			local char, hum = getCharacterParts()
+			if not char or not hum then break end
+
+			local hunger, thrist = getSurvivalStats()
+			if hunger > TARGET_FULL_VALUE and thrist > TARGET_FULL_VALUE then
+				break
+			end
+
+			local equippedOk, modeLabel = equipConsumableForStat(hunger, thrist)
+			if not isAlive() then break end
+			if not equippedOk then
+				lastMissingFoodNotice = os.clock()
+				setStatusText(string.format(
+					"%sไม่มีอาหาร/น้ำในช่องถือ (หิว %d | น้ำ %d)",
+					statusPrefix and (statusPrefix .. " | ") or "",
+					math.floor(hunger),
+					math.floor(thrist)
+				))
+				break
+			end
+
+			foundAny = true
+			setStatusText(string.format(
+				"%sกำลังกิน%s (หิว %d | น้ำ %d)",
+				statusPrefix and (statusPrefix .. " | ") or "",
+				modeLabel or "อาหาร/น้ำ",
+				math.floor(hunger),
+				math.floor(thrist)
+			))
+
+			clickFoodAction()
+			task.wait(EAT_CLICK_INTERVAL)
+			syncStatsLabel()
+		end
+	end)
+
+	if foundAny and isAlive() and AFTER_EAT_DELAY > 0 then
+		local hDone, tDone = getSurvivalStats()
+		setStatusText(string.format(
+			"%sกินเสร็จแล้ว รอ %.1f วิ (หิว %d | น้ำ %d)",
+			statusPrefix and (statusPrefix .. " | ") or "",
+			AFTER_EAT_DELAY,
+			math.floor(hDone),
+			math.floor(tDone)
+		))
+		local waitElapsed = 0
+		while waitElapsed < AFTER_EAT_DELAY and isAlive() do
+			stopMovementOnly()
+			syncStatsLabel()
+			waitElapsed += task.wait(0.15)
+		end
+	end
+
+	isEating = false
+	syncStatsLabel()
+	return ok and foundAny
+end
+
+local function pauseIfEating(statusPrefix)
+	if isAlive() and autoEatEnabled and not isFarmingScrap and needsFood() then
+		runAutoEatUntilFull(statusPrefix)
+		while isEating and isAlive() do
+			task.wait(0.1)
+		end
+	end
+end
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -24, 0, 32)
+tabBar.Position = UDim2.new(0, 12, 0, 62)
+tabBar.BackgroundColor3 = Color3.fromRGB(26, 29, 38)
+tabBar.BorderSizePixel = 0
+tabBar.Parent = contentContainer
+
+local tabBarCorner = Instance.new("UICorner")
+tabBarCorner.CornerRadius = UDim.new(0, 8)
+tabBarCorner.Parent = tabBar
+
+local autoTabBtn = Instance.new("TextButton")
+autoTabBtn.Size = UDim2.new(0.5, -3, 1, -4)
+autoTabBtn.Position = UDim2.new(0, 2, 0, 2)
+autoTabBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+autoTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+autoTabBtn.Font = Enum.Font.GothamBold
+autoTabBtn.TextSize = 12
+autoTabBtn.Text = "ออโต้"
+autoTabBtn.Parent = tabBar
+
+local autoTabCorner = Instance.new("UICorner")
+autoTabCorner.CornerRadius = UDim.new(0, 6)
+autoTabCorner.Parent = autoTabBtn
+
+local walkTabBtn = Instance.new("TextButton")
+walkTabBtn.Size = UDim2.new(0.5, -3, 1, -4)
+walkTabBtn.Position = UDim2.new(0.5, 1, 0, 2)
+walkTabBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+walkTabBtn.TextColor3 = Color3.fromRGB(185, 195, 215)
+walkTabBtn.Font = Enum.Font.GothamBold
+walkTabBtn.TextSize = 12
+walkTabBtn.Text = "เดิน"
+walkTabBtn.Parent = tabBar
+
+local walkTabCorner = Instance.new("UICorner")
+walkTabCorner.CornerRadius = UDim.new(0, 6)
+walkTabCorner.Parent = walkTabBtn
+
+local function makeScrollPage(visible)
+	local sf = Instance.new("ScrollingFrame")
+	sf.Size = UDim2.new(1, 0, 1, -102)
+	sf.Position = UDim2.new(0, 0, 0, 100)
+	sf.BackgroundTransparency = 1
+	sf.BorderSizePixel = 0
+	sf.ScrollBarThickness = 3
+	sf.ScrollBarImageColor3 = Color3.fromRGB(90, 105, 140)
+	sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+	sf.Visible = visible
+	sf.Parent = contentContainer
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 7)
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.Parent = sf
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingBottom = UDim.new(0, 8)
+	pad.Parent = sf
+
+	return sf
+end
+
+local autoPage = makeScrollPage(true)
+local walkPage = makeScrollPage(false)
+
+local function makeListButton(parentPage, text, bgColor)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -24, 0, IS_MOBILE and 38 or 40)
+	btn.BackgroundColor3 = bgColor
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	btn.TextTruncate = Enum.TextTruncate.AtEnd
+	btn.Text = text
+	btn.Parent = parentPage
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 10)
+	c.Parent = btn
+	return btn
+end
+
+autoFarmBtn = makeListButton(autoPage, "ออโต้ฟาร์ม: ปิด", Color3.fromRGB(0, 168, 120))
+autoEatBtn  = makeListButton(autoPage, "กินอาหารออโต้: เปิดอยู่", Color3.fromRGB(16, 150, 136))
+antiAfkBtn  = makeListButton(autoPage, "กัน AFK: ปิด", Color3.fromRGB(124, 77, 255))
+
+local marketBtn = makeListButton(walkPage, "เดินไปตลาด", Color3.fromRGB(32, 168, 92))
+local scrapBtn  = makeListButton(walkPage, "เดินไปเศษเหล็ก", Color3.fromRGB(224, 130, 18))
+simBotBtn       = makeListButton(walkPage, "เสกบอทจำลอง (Noclip)", Color3.fromRGB(88, 101, 242))
+local cancelBtn = makeListButton(walkPage, "ยกเลิก", Color3.fromRGB(190, 48, 62))
+
+local floatFrame = Instance.new("Frame")
+floatFrame.Name = "FloatingMiniWindow"
+floatFrame.Size = layoutCfg.floatSize
+floatFrame.Position = layoutCfg.floatPos
+floatFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 29)
+floatFrame.BorderSizePixel = 0
+floatFrame.Visible = false
+floatFrame.Parent = screenGui
+
+local floatWinCorner = Instance.new("UICorner")
+floatWinCorner.CornerRadius = UDim.new(0, 14)
+floatWinCorner.Parent = floatFrame
+
+local floatWinStroke = Instance.new("UIStroke")
+floatWinStroke.Color = Color3.fromRGB(88, 101, 242)
+floatWinStroke.Thickness = 1.5
+floatWinStroke.Parent = floatFrame
+
+floatStatusLabel = Instance.new("TextLabel")
+floatStatusLabel.Size = UDim2.new(1, -112, 0, 40)
+floatStatusLabel.Position = UDim2.new(0, 12, 0, 6)
+floatStatusLabel.BackgroundTransparency = 1
+floatStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+floatStatusLabel.TextWrapped = true
+floatStatusLabel.TextColor3 = Color3.fromRGB(235, 240, 252)
+floatStatusLabel.Font = Enum.Font.GothamBold
+floatStatusLabel.TextSize = 11
+floatStatusLabel.Text = "สถานะ: พร้อมใช้งาน"
+floatStatusLabel.Parent = floatFrame
+
+local floatStatsBar = Instance.new("Frame")
+floatStatsBar.Size = UDim2.new(1, -24, 0, 26)
+floatStatsBar.Position = UDim2.new(0, 12, 1, -34)
+floatStatsBar.BackgroundColor3 = Color3.fromRGB(28, 32, 43)
+floatStatsBar.BorderSizePixel = 0
+floatStatsBar.Parent = floatFrame
+
+local floatStatsCorner = Instance.new("UICorner")
+floatStatsCorner.CornerRadius = UDim.new(0, 8)
+floatStatsBar.Parent = floatStatsBar
+
+floatStatsLabel = Instance.new("TextLabel")
+floatStatsLabel.Size = UDim2.new(1, -10, 1, 0)
+floatStatsLabel.Position = UDim2.new(0, 5, 0, 0)
+floatStatsLabel.BackgroundTransparency = 1
+floatStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+floatStatsLabel.TextColor3 = Color3.fromRGB(120, 225, 170)
+floatStatsLabel.Font = Enum.Font.GothamBold
+floatStatsLabel.TextSize = 11
+floatStatsLabel.TextTruncate = Enum.TextTruncate.AtEnd
+floatStatsLabel.Text = "Scrap: 0/200 | Powder: 0/150 | หิว: 100 | น้ำ: 100"
+floatStatsLabel.Parent = floatStatsBar
+
+floatToggleBtn = Instance.new("TextButton")
+floatToggleBtn.Size = UDim2.new(0, 50, 0, 34)
+floatToggleBtn.Position = UDim2.new(1, -98, 0, 9)
+floatToggleBtn.BackgroundColor3 = Color3.fromRGB(0, 168, 120)
+floatToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+floatToggleBtn.Font = Enum.Font.GothamBold
+floatToggleBtn.TextSize = 12
+floatToggleBtn.Text = "เริ่ม"
+floatToggleBtn.Parent = floatFrame
+
+local floatToggleCorner = Instance.new("UICorner")
+floatToggleCorner.CornerRadius = UDim.new(0, 8)
+floatToggleCorner.Parent = floatToggleBtn
+
+local dockBackBtn = Instance.new("TextButton")
+dockBackBtn.Size = UDim2.new(0, 34, 0, 34)
+dockBackBtn.Position = UDim2.new(1, -42, 0, 9)
+dockBackBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
+dockBackBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+dockBackBtn.Font = Enum.Font.GothamBold
+dockBackBtn.TextSize = 14
+dockBackBtn.Text = "⤢"
+dockBackBtn.Parent = floatFrame
+
+local dockBackCorner = Instance.new("UICorner")
+dockBackCorner.CornerRadius = UDim.new(0, 8)
+dockBackCorner.Parent = dockBackBtn
+
+local currentSizeMode = "small"
+
+local function setUiSizeMode(mode)
+	if not isAlive() then return end
+	currentSizeMode = mode
+	layoutCfg = getResponsiveLayout()
+	mainFrame.Visible = true
+	floatFrame.Visible = false
+
+	local activeBg = Color3.fromRGB(88, 101, 242)
+	local idleBg   = Color3.fromRGB(48, 54, 70)
+
+	smallBtn.BackgroundColor3  = (mode == "small") and activeBg or idleBg
+	mediumBtn.BackgroundColor3 = (mode == "medium") and activeBg or idleBg
+	largeBtn.BackgroundColor3  = (mode == "large") and activeBg or idleBg
+
+	if mode == "large" then
+		mainFrame.Size = layoutCfg.largeSize
+		mainFrame.Position = layoutCfg.largePos
+	elseif mode == "medium" then
+		mainFrame.Size = layoutCfg.mediumSize
+		mainFrame.Position = layoutCfg.mediumPos
+	else
+		mainFrame.Size = layoutCfg.smallSize
+		mainFrame.Position = layoutCfg.smallPos
+	end
+end
+
+local function setFloatingMode(enabled)
+	if not isAlive() then return end
+	layoutCfg = getResponsiveLayout()
+	floatFrame.Size = layoutCfg.floatSize
+	syncStatsLabel()
+	floatFrame.Visible = enabled
+	mainFrame.Visible = not enabled
+end
+
+bindButtonPress(smallBtn, function() setUiSizeMode("small") end)
+bindButtonPress(mediumBtn, function() setUiSizeMode("medium") end)
+bindButtonPress(largeBtn, function() setUiSizeMode("large") end)
+bindButtonPress(floatBtn, function() setFloatingMode(true) end)
+bindButtonPress(dockBackBtn, function() setUiSizeMode(currentSizeMode) end)
+
+local function applyAntiAfkState(enabled)
+	antiAfkEnabled = enabled and isAlive()
+
+	if antiAfkEnabled then
+		if not idleConn then
+			idleConn = trackConn(player.Idled:Connect(function()
+				if not antiAfkEnabled or not isAlive() then return end
+				if VirtualUser then
+					pcall(function()
+						VirtualUser:CaptureController()
+						VirtualUser:ClickButton2(Vector2.new())
+					end)
+				end
+			end))
+		end
+		if antiAfkBtn and isAlive() then
+			antiAfkBtn.Text = "กัน AFK: เปิดอยู่"
+			antiAfkBtn.BackgroundColor3 = Color3.fromRGB(235, 59, 90)
+		end
+	else
+		if idleConn then
+			pcall(function() idleConn:Disconnect() end)
+			idleConn = nil
+		end
+		if antiAfkBtn and isAlive() then
+			antiAfkBtn.Text = "กัน AFK: ปิด"
+			antiAfkBtn.BackgroundColor3 = Color3.fromRGB(124, 77, 255)
+		end
+	end
+end
+
+local function switchTab(tabName)
+	local isAuto = (tabName == "auto")
+	autoPage.Visible = isAuto
+	walkPage.Visible = not isAuto
+
+	if isAuto then
+		autoTabBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+		autoTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		walkTabBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+		walkTabBtn.TextColor3 = Color3.fromRGB(185, 195, 215)
+	else
+		walkTabBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+		walkTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		autoTabBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+		autoTabBtn.TextColor3 = Color3.fromRGB(185, 195, 215)
+	end
+end
+
+bindButtonPress(autoTabBtn, function() switchTab("auto") end)
+bindButtonPress(walkTabBtn, function() switchTab("walk") end)
+
+local function makeDraggable(dragHandle, targetFrame, canDragFn)
+	local activeInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	trackConn(dragHandle.InputBegan:Connect(function(input)
+		if not isAlive() then return end
+		if canDragFn and not canDragFn() then return end
+		if activeInput ~= nil then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			activeInput = input
+			dragStart = input.Position
+			startPos = targetFrame.Position
+
+			local endConn
+			endConn = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+					if activeInput == input then
+						activeInput = nil
+					end
+					if endConn then
+						endConn:Disconnect()
+					end
+				end
+			end)
+		end
+	end))
+
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if not isAlive() or activeInput == nil then return end
+		if input == activeInput or (input.UserInputType == Enum.UserInputType.MouseMovement and activeInput.UserInputType == Enum.UserInputType.MouseButton1) then
+			local delta = input.Position - dragStart
+			local cam = Workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			local absSize = targetFrame.AbsoluteSize
+
+			local rawX = startPos.X.Scale * vp.X + startPos.X.Offset + delta.X
+			local rawY = startPos.Y.Scale * vp.Y + startPos.Y.Offset + delta.Y
+
+			local clampedX = math.clamp(rawX, 0, math.max(0, vp.X - absSize.X))
+			local clampedY = math.clamp(rawY, 0, math.max(0, vp.Y - absSize.Y))
+
+			targetFrame.Position = UDim2.new(0, math.floor(clampedX), 0, math.floor(clampedY))
+		end
+	end))
+end
+
+makeDraggable(titleBar, mainFrame, function() return currentSizeMode ~= "large" end)
+makeDraggable(floatFrame, floatFrame, nil)
+
+local function buildToScrapSteps()
+	return {
+		{ pos = POS.NEW_1,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 1" },
+		{ pos = POS.NEW_2,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 2" },
+		{ pos = POS.NEW_2B,     radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 2B" },
+		{ pos = POS.NEW_3,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 3" },
+		{ pos = POS.NEW_4,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 4" },
+		{ pos = POS.NEW_5,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 5" },
+		{ pos = POS.NEW_6,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 6" },
+		{ pos = POS.NEW_7,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 7" },
+		{ pos = POS.NEW_8,      radius = STEP_RADIUS,  label = "ไปจุดทางใหม่ 8" },
+		{ pos = POS.BRIDGE_UP,  radius = STEP_RADIUS,  label = "ไปทางขึ้นสะพาน", jumpAssist = true },
+		{ pos = POS.ROAD2,      radius = STEP_RADIUS,  label = "ไปถนน 2" },
+		{ pos = POS.HALF_ROAD2, radius = STEP_RADIUS,  label = "ไปครึ่งทาง ถนน 2" },
+		{ pos = POS.HONOR_YARD, radius = STEP_RADIUS,  label = "ไปลานเกียรติยศ" },
+		{ pos = POS.PRE_SCRAP,  radius = STEP_RADIUS,  label = "ไปทางก่อนเข้าเศษเหล็ก" },
+		{ pos = POS.SCRAP,      radius = FINAL_RADIUS, label = "ไปเศษเหล็ก" },
+	}
+end
+
+local function buildToMarketSteps()
+	return {
+		{ pos = POS.PRE_SCRAP,    radius = STEP_RADIUS,   label = "ย้อนทางก่อนเข้าเศษเหล็ก" },
+		{ pos = POS.HONOR_YARD,   radius = STEP_RADIUS,   label = "ย้อนลานเกียรติยศ" },
+		{ pos = POS.HALF_ROAD2,   radius = STEP_RADIUS,   label = "ย้อนครึ่งทาง ถนน 2" },
+		{ pos = POS.ROAD2,        radius = STEP_RADIUS,   label = "ย้อนถนน 2" },
+		{ pos = POS.BRIDGE_UP,    radius = STEP_RADIUS,   label = "ย้อนทางขึ้นสะพาน", jumpAssist = true },
+		{ pos = POS.NEW_8,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 8" },
+		{ pos = POS.NEW_7,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 7" },
+		{ pos = POS.NEW_6,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 6" },
+		{ pos = POS.NEW_5,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 5" },
+		{ pos = POS.NEW_4,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 4" },
+		{ pos = POS.NEW_3,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 3" },
+		{ pos = POS.NEW_2B,       radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 2B" },
+		{ pos = POS.NEW_2,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 2" },
+		{ pos = POS.NEW_1,        radius = STEP_RADIUS,   label = "ย้อนจุดทางใหม่ 1" },
+		{ pos = POS.SPAWN_MARKET, radius = MARKET_RADIUS, label = "เดินกลับไปตลาด" },
+	}
+end
+
+local function clearSimulatedBot()
+	botRunId += 1
+	botActive = false
+	pcall(function()
+		botFolder:ClearAllChildren()
+	end)
+	if simBotBtn and isAlive() then
+		simBotBtn.Text = "เสกบอทจำลอง (Noclip)"
+		simBotBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+	end
+end
+
+local function stopAll(msg, disableFarm)
+	runId += 1
+	isRunning = false
+	isEating = false
+	isFarmingScrap = false
+	clearSimulatedBot()
+	if disableFarm then
+		autoFarmEnabled = false
+		syncFarmButtons()
+	end
+	stopMovementOnly()
+	if msg then
+		setStatusText(msg)
+	end
+end
+
+local function findClosestStartIndex(rootPos, steps)
+	if not steps or #steps == 0 then
+		return 1
+	end
+
+	local bestIdx = 1
+	local bestDist = math.huge
+
+	for idx, step in ipairs(steps) do
+		local d = flatDist(rootPos, step.pos)
+		if d < bestDist then
+			bestDist = d
+			bestIdx = idx
+		end
+	end
+
+	local checkRadius = math.min(steps[bestIdx].radius or STEP_RADIUS, STEP_RADIUS)
+	if bestIdx < #steps and bestDist <= checkRadius * 0.85 then
+		return bestIdx + 1
+	end
+
+	return bestIdx
+end
+
+local function walkToTarget(targetPos, radius, labelText, currentRun, assistJump)
+	local preferredSide = nil
+
+	while isAlive() and isRunning and runId == currentRun do
+		pauseIfEating(labelText)
+		if not isAlive() or not isRunning or runId ~= currentRun then return false end
+
+		local char, hum, root = getCharacterParts()
+		if not char or not hum or not root then
+			return false
+		end
+
+		applyPlayerSpeed()
+
+		if flatDist(root.Position, targetPos) <= radius then
+			return true
+		end
+
+		local path = PathfindingService:CreatePath({
+			AgentRadius = 2.2,
+			AgentHeight = 5.0,
+			AgentCanJump = true,
+			WaypointSpacing = 12,
+		})
+
+		local ok = pcall(function()
+			path:ComputeAsync(root.Position, targetPos)
+		end)
+
+		local points = {}
+		if ok and path.Status == Enum.PathStatus.Success then
+			local wps = path:GetWaypoints()
+			for idx = 2, #wps do
+				table.insert(points, wps[idx])
+			end
+		else
+			table.insert(points, { Position = targetPos, Action = Enum.PathWaypointAction.Walk })
+		end
+
+		local stepIdx = 1
+		local needRecompute = false
+
+		while stepIdx <= #points and isAlive() and isRunning and runId == currentRun and not needRecompute do
+			if needsFood() then
+				pauseIfEating(labelText)
+				needRecompute = true
+				break
+			end
+
+			char, hum, root = getCharacterParts()
+			if not char or not hum or not root then
+				return false
+			end
+
+			if flatDist(root.Position, targetPos) <= radius then
+				return true
+			end
+
+			applyPlayerSpeed()
+
+			local lookLimit = math.min(#points, stepIdx + 3)
+			for candidateIdx = lookLimit, stepIdx + 1, -1 do
+				local candPos = points[candidateIdx].Position
+				if flatDist(root.Position, candPos) <= 22 and canDirectWalk(root.Position, candPos, char) then
+					stepIdx = candidateIdx
+					break
+				end
+			end
+
+			local wp = points[stepIdx]
+			if wp.Action == Enum.PathWaypointAction.Jump or assistJump then
+				pcall(function()
+					hum.Jump = true
+				end)
+			end
+
+			local activeGoal = wp.Position
+			pcall(function()
+				hum:MoveTo(activeGoal)
+			end)
+
+			local reachedStep = false
+			local conn = hum.MoveToFinished:Connect(function()
+				reachedStep = true
+			end)
+
+			local segmentTime = 0
+			local checkAnchorPos = root.Position
+			local checkAnchorTime = 0
+			local avoidingUntil = 0
+			local lastSentGoal = activeGoal
+
+			while not reachedStep and isAlive() and isRunning and runId == currentRun do
+				if needsFood() then
+					stopMovementOnly()
+					pauseIfEating(labelText)
+					needRecompute = true
+					break
+				end
+
+				char, hum, root = getCharacterParts()
+				if not char or not hum or not root then
+					if conn then conn:Disconnect() end
+					return false
+				end
+
+				local distToFinal = flatDist(root.Position, targetPos)
+				if distToFinal <= radius then
+					reachedStep = true
+					break
+				end
+
+				if flatDist(root.Position, wp.Position) <= 7.0 then
+					reachedStep = true
+					break
+				end
+
+				applyPlayerSpeed()
+
+				local dt = RunService.Heartbeat:Wait()
+				if not isAlive() then
+					if conn then conn:Disconnect() end
+					return false
+				end
+				segmentTime += dt
+				checkAnchorTime += dt
+
+				setStatusText(string.format("สถานะ: %s (%dm)", labelText, math.floor(distToFinal)))
+
+				if os.clock() >= avoidingUntil then
+					if distToFinal <= 10.0 and canDirectWalk(root.Position, targetPos, char) then
+						preferredSide = nil
+						activeGoal = targetPos
+					elseif not canDirectWalk(root.Position, wp.Position, char) then
+						local avoidPos, pickedSide = chooseForwardAvoidTarget(root.Position, wp.Position, char, preferredSide)
+						preferredSide = pickedSide
+						activeGoal = avoidPos
+						avoidingUntil = os.clock() + 0.3
+					else
+						preferredSide = nil
+						activeGoal = wp.Position
+					end
+				end
+
+				if (activeGoal - lastSentGoal).Magnitude > 0.35 then
+					pcall(function()
+						hum:MoveTo(activeGoal)
+					end)
+					lastSentGoal = activeGoal
+				end
+
+				if checkAnchorTime >= 0.85 then
+					if (root.Position - checkAnchorPos).Magnitude < 1.0 then
+						pcall(function()
+							hum.Jump = true
+						end)
+						preferredSide = preferredSide and -preferredSide or 1
+						local escapePos, pickedSide = chooseForwardAvoidTarget(root.Position, targetPos, char, preferredSide)
+						preferredSide = pickedSide
+						activeGoal = escapePos
+						pcall(function()
+							hum:MoveTo(activeGoal)
+						end)
+						lastSentGoal = activeGoal
+						avoidingUntil = os.clock() + 0.35
+					end
+					checkAnchorPos = root.Position
+					checkAnchorTime = 0
+				end
+
+				if segmentTime >= 4.0 then
+					needRecompute = true
+					break
+				end
+			end
+
+			if conn then conn:Disconnect() end
+
+			if not needRecompute then
+				stepIdx += 1
+			end
+		end
+
+		if isAlive() then
+			RunService.Heartbeat:Wait()
+		end
+	end
+
+	return false
+end
+
+local function executeSteps(steps, currentRun, lineColor)
+	if not isAlive() then return false end
+	pauseIfEating("เตรียมเดิน")
+	if not isAlive() then return false end
+
+	local _, hum, root = getCharacterParts()
+	if not hum or not root then return false end
+
+	local startIdx = findClosestStartIndex(root.Position, steps)
+	local remainingSteps = {}
+	for idx = startIdx, #steps do
+		table.insert(remainingSteps, steps[idx])
+	end
+
+	drawSequenceGuide(root.Position, remainingSteps, lineColor)
+
+	for _, step in ipairs(remainingSteps) do
+		if not isAlive() or runId ~= currentRun or not isRunning then return false end
+		pauseIfEating(step.label)
+		if not isAlive() or runId ~= currentRun or not isRunning then return false end
+
+		local _, _, curRoot = getCharacterParts()
+		if not curRoot then return false end
+
+		if flatDist(curRoot.Position, step.pos) > step.radius then
+			local ok = walkToTarget(step.pos, step.radius, step.label, currentRun, step.jumpAssist)
+			if not ok or not isAlive() or runId ~= currentRun or not isRunning then return false end
+		end
+	end
+
+	return true
+end
+
+local function startOneWayWalk(steps, finalLabel, lineColor)
+	if not isAlive() then return end
+	stopAll(nil, true)
+	runId += 1
+	local currentRun = runId
+
+	local _, hum, root = getCharacterParts()
+	if not hum or not root then
+		setStatusText("สถานะ: ไม่พบตัวละคร")
+		return
+	end
+
+	applyPlayerSpeed()
+	isRunning = true
+
+	task.spawn(function()
+		local ok = executeSteps(steps, currentRun, lineColor)
+		local _, endHum, endRoot = getCharacterParts()
+		if isAlive() and runId == currentRun and isRunning and endHum and endRoot then
+			isRunning = false
+			pcall(function()
+				endHum:MoveTo(endRoot.Position)
+			end)
+			setStatusText(ok and ("สถานะ: ถึง" .. finalLabel .. "แล้ว!") or "สถานะ: หยุดเดิน")
+		end
+	end)
+end
+
+local function createNoclipDummy(spawnPos)
+	botFolder:ClearAllChildren()
+
+	local model = Instance.new("Model")
+	model.Name = "SimBot_Noclip"
+	model.Parent = botFolder
+
+	local hrp = Instance.new("Part")
+	hrp.Name = "HumanoidRootPart"
+	hrp.Size = Vector3.new(2, 2, 1)
+	hrp.Material = Enum.Material.Neon
+	hrp.Color = Color3.fromRGB(88, 101, 242)
+	hrp.Transparency = 0.25
+	hrp.CanCollide = false
+	hrp.Anchored = true
+	hrp.CFrame = CFrame.new(spawnPos + Vector3.new(0, 2.5, 0))
+	hrp.Parent = model
+
+	local head = Instance.new("Part")
+	head.Name = "Head"
+	head.Shape = Enum.PartType.Ball
+	head.Size = Vector3.new(1.5, 1.5, 1.5)
+	head.Material = Enum.Material.Neon
+	head.Color = Color3.fromRGB(140, 155, 255)
+	head.Transparency = 0.15
+	head.CanCollide = false
+	head.Anchored = true
+	head.CFrame = hrp.CFrame * CFrame.new(0, 1.75, 0)
+	head.Parent = model
+
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.new(0, 140, 0, 26)
+	bb.StudsOffset = Vector3.new(0, 3.2, 0)
+	bb.AlwaysOnTop = true
+	bb.Parent = head
+
+	local tag = Instance.new("TextLabel")
+	tag.Size = UDim2.new(1, 0, 1, 0)
+	tag.BackgroundTransparency = 0.35
+	tag.BackgroundColor3 = Color3.fromRGB(20, 22, 29)
+	tag.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tag.Font = Enum.Font.GothamBold
+	tag.TextSize = 11
+	tag.Text = "SIM BOT [NOCLIP]"
+	tag.Parent = bb
+
+	model.PrimaryPart = hrp
+	return model, hrp, head, tag
+end
+
+local function spawnAndRunNoclipBot()
+	if not isAlive() then return end
+	if botActive then
+		clearSimulatedBot()
+		setStatusText("สถานะ: ลบบอทจำลองแล้ว")
+		return
+	end
+
+	stopAll(nil, true)
+	botRunId += 1
+	local currentBotRun = botRunId
+	botActive = true
+
+	local _, _, root = getCharacterParts()
+	local startPos = root and root.Position or POS.SPAWN_MARKET
+
+	local steps = buildToScrapSteps()
+	local startIdx = findClosestStartIndex(startPos, steps)
+	local remaining = {}
+	for i = startIdx, #steps do
+		table.insert(remaining, steps[i])
+	end
+
+	drawSequenceGuide(startPos, remaining, Color3.fromRGB(88, 101, 242))
+
+	local model, hrp, head, tag = createNoclipDummy(startPos)
+	simBotBtn.Text = "ลบบอทจำลอง (กำลังเดิน)"
+	simBotBtn.BackgroundColor3 = Color3.fromRGB(235, 59, 90)
+
+	task.spawn(function()
+		local curPos = startPos
+		for _, step in ipairs(remaining) do
+			if not isAlive() or not botActive or botRunId ~= currentBotRun or not hrp.Parent then
+				break
+			end
+
+			local goalPos = step.pos
+			local totalDist = (goalPos - curPos).Magnitude
+			local duration = math.max(0.05, totalDist / PLAYER_SPEED)
+			local elapsed = 0
+
+			while elapsed < duration and isAlive() and botActive and botRunId == currentBotRun and hrp.Parent do
+				local dt = RunService.Heartbeat:Wait()
+				if not isAlive() then break end
+				elapsed += dt
+				local alpha = math.clamp(elapsed / duration, 0, 1)
+				local posNow = curPos:Lerp(goalPos, alpha)
+				local lookTarget = Vector3.new(goalPos.X, posNow.Y, goalPos.Z)
+
+				for _, p in ipairs(model:GetDescendants()) do
+					if p:IsA("BasePart") then
+						p.CanCollide = false
+					end
+				end
+
+				if (lookTarget - posNow).Magnitude > 0.05 then
+					hrp.CFrame = CFrame.lookAt(posNow + Vector3.new(0, 2.5, 0), lookTarget + Vector3.new(0, 2.5, 0))
+				else
+					hrp.CFrame = CFrame.new(posNow + Vector3.new(0, 2.5, 0))
+				end
+				head.CFrame = hrp.CFrame * CFrame.new(0, 1.75, 0)
+				tag.Text = string.format("NOCLIP | %s", step.label)
+				setStatusText(string.format("บอทจำลอง: %s (%dm)", step.label, math.floor(flatDist(posNow, goalPos))))
+			end
+
+			curPos = goalPos
+		end
+
+		if isAlive() and botActive and botRunId == currentBotRun then
+			setStatusText("บอทจำลอง: เดินครบเส้นทางแล้ว!")
+			if simBotBtn then
+				simBotBtn.Text = "ลบบอทจำลอง (ถึงปลายทาง)"
+			end
+		end
+	end)
+end
+
+local function startAutoFarmLoop()
+	if not isAlive() then return end
+	runId += 1
+	local currentRun = runId
+	autoFarmEnabled = true
+	isRunning = true
+	isFarmingScrap = false
+	syncFarmButtons()
+	setStatusText("สถานะ: เริ่มออโต้ฟาร์ม...")
+
+	task.spawn(function()
+		local round = 0
+		while isAlive() and autoFarmEnabled and isRunning and runId == currentRun do
+			round += 1
+			isFarmingScrap = false
+			applyPlayerSpeed()
+
+			pauseIfEating("รอบ " .. round)
+			if not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+			if getScrapMetalValue() < TARGET_SCRAP_AMOUNT then
+				triggerAutoFarmAction()
+
+				local wentScrap = executeSteps(buildToScrapSteps(), currentRun, Color3.fromRGB(255, 165, 2))
+				if not wentScrap or not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+				pauseIfEating("รอบ " .. round)
+				if not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+				local _, endHum, scrapRoot = getCharacterParts()
+				if endHum and scrapRoot then
+					pcall(function()
+						endHum:MoveTo(scrapRoot.Position)
+					end)
+				end
+
+				isFarmingScrap = true
+				triggerAutoFarmAction()
+
+				while isAlive() and autoFarmEnabled and isRunning and runId == currentRun do
+					equipCrowbar()
+					local currentScrap = getScrapMetalValue()
+					local hNow, tNow = getSurvivalStats()
+					local hungryNote = (autoEatEnabled and (hNow <= LOW_THRESHOLD or tNow <= LOW_THRESHOLD)) and " [หิว รอฟาร์มเสร็จ]" or ""
+					setStatusText(string.format(
+						"สถานะ: รอบ %d เก็บ ScrapMetal %d/%d%s",
+						round,
+						currentScrap,
+						TARGET_SCRAP_AMOUNT,
+						hungryNote
+					))
+					if currentScrap >= TARGET_SCRAP_AMOUNT then
+						break
+					end
+					task.wait(COLLECT_CHECK_INTERVAL)
+				end
+
+				isFarmingScrap = false
+
+				if not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+				pauseIfEating("หลังฟาร์มเสร็จ รอบ " .. round)
+				if not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+			end
+
+			if not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+			local backMarket = executeSteps(buildToMarketSteps(), currentRun, Color3.fromRGB(46, 213, 115))
+			if not backMarket or not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+			pauseIfEating("รอบ " .. round)
+			if not isAlive() or not autoFarmEnabled or not isRunning or runId ~= currentRun then break end
+
+			local _, mHum, mRoot = getCharacterParts()
+			if mHum and mRoot then
+				pcall(function()
+					mHum:MoveTo(mRoot.Position)
+				end)
+				setStatusText(string.format("สถานะ: รอบ %d ขายของที่ตลาด", round))
+				autoSellAtMarket()
+			end
+
+			pauseIfEating("รอบ " .. round)
+			if isAlive() then
+				task.wait(1.0)
+			end
+		end
+
+		isFarmingScrap = false
+		if runId == currentRun then
+			isRunning = false
+			if isAlive() and not autoFarmEnabled then
+				setStatusText("สถานะ: ปิดออโต้ฟาร์มแล้ว")
+			end
+		end
+	end)
+end
+
+local function toggleAutoFarm()
+	if not isAlive() then return end
+	if autoFarmEnabled then
+		stopAll("สถานะ: ปิดออโต้ฟาร์มแล้ว", true)
+	else
+		startAutoFarmLoop()
+	end
+end
+
+task.spawn(function()
+	while isAlive() do
+		if autoEatEnabled and not isEating and not isFarmingScrap and needsFood() then
+			stopMovementOnly()
+			runAutoEatUntilFull("Auto Eat")
+		end
+		task.wait(0.5)
+	end
+end)
+
+bindButtonPress(autoFarmBtn, toggleAutoFarm)
+bindButtonPress(floatToggleBtn, toggleAutoFarm)
+
+bindButtonPress(autoEatBtn, function()
+	if not isAlive() then return end
+	autoEatEnabled = not autoEatEnabled
+	if autoEatEnabled then
+		lastMissingFoodNotice = 0
+		autoEatBtn.Text = "กินอาหารออโต้: เปิดอยู่"
+		autoEatBtn.BackgroundColor3 = Color3.fromRGB(16, 150, 136)
+		setStatusText("สถานะ: เปิดกินอาหารออโต้แล้ว")
+	else
+		autoEatBtn.Text = "กินอาหารออโต้: ปิด"
+		autoEatBtn.BackgroundColor3 = Color3.fromRGB(70, 78, 95)
+		setStatusText("สถานะ: ปิดกินอาหารออโต้แล้ว")
+	end
+end)
+
+bindButtonPress(antiAfkBtn, function()
+	if not isAlive() then return end
+	applyAntiAfkState(not antiAfkEnabled)
+	setStatusText(antiAfkEnabled and "สถานะ: เปิดกัน AFK แล้ว" or "สถานะ: ปิดกัน AFK แล้ว")
+end)
+
+bindButtonPress(marketBtn, function()
+	if not isAlive() then return end
+	startOneWayWalk(buildToMarketSteps(), "ตลาด", Color3.fromRGB(46, 213, 115))
+end)
+
+bindButtonPress(scrapBtn, function()
+	if not isAlive() then return end
+	startOneWayWalk(buildToScrapSteps(), "เศษเหล็ก", Color3.fromRGB(255, 165, 2))
+end)
+
+bindButtonPress(simBotBtn, function()
+	if not isAlive() then return end
+	spawnAndRunNoclipBot()
+end)
+
+bindButtonPress(cancelBtn, function()
+	if not isAlive() then return end
+	stopAll("สถานะ: ยกเลิกแล้ว", true)
+end)
+
+local function fullShutdown()
+	if uiDestroyed and not scriptActive then return end
+	scriptActive = false
+	uiDestroyed = true
+	if ENV[INSTANCE_KEY] then
+		ENV[INSTANCE_KEY].Active = false
+	end
+
+	runId += 1
+	botRunId += 1
+	isRunning = false
+	autoFarmEnabled = false
+	autoEatEnabled = false
+	antiAfkEnabled = false
+	isEating = false
+	isFarmingScrap = false
+	botActive = false
+
+	applyAntiAfkState(false)
+	stopMovementOnly()
+
+	for _, c in ipairs(connectionsList) do
+		pcall(function()
+			c:Disconnect()
+		end)
+	end
+	table.clear(connectionsList)
+
+	pcall(function()
+		if screenGui then
+			screenGui:Destroy()
+		end
+	end)
+	cleanupWorldAndGui()
+end
+
+ENV[INSTANCE_KEY] = {
+	Active = true,
+	Shutdown = fullShutdown,
+}
+
+bindButtonPress(closeBtn, function()
+	fullShutdown()
+end)
